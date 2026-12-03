@@ -2,7 +2,7 @@
 
 Branch-aware ERP, workspace for Frogmen Technologies, built with Next.js,
 NestJS, PostgreSQL, Drizzle ORM, and S3-compatible object storage.
-new
+
 
 ## Applications
 
