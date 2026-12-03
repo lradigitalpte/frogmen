@@ -152,3 +152,29 @@ export function permissionsForRole(role: AppRole) {
 export function hasPermission(role: AppRole, permission: Permission) {
   return ROLE_PERMISSIONS[role].includes(permission);
 }
+
+/**
+ * Permissions that can't be handed out one by one: managing users would let someone give
+ * themselves anything, and every member needs to read their organization.
+ */
+export const NON_GRANTABLE: readonly Permission[] = ["members.manage"];
+export const NON_REVOCABLE: readonly Permission[] = ["organization.read"];
+
+export function isPermission(value: unknown): value is Permission {
+  return typeof value === "string" && PERMISSIONS.includes(value as Permission);
+}
+
+/** The role's permissions plus a person's own additions, minus what was taken away. */
+export function effectivePermissions(
+  role: AppRole,
+  granted: readonly string[] | null | undefined,
+  revoked: readonly string[] | null | undefined,
+): readonly Permission[] {
+  // Owners and admins always have everything.
+  if (role === "owner" || role === "admin") return ROLE_PERMISSIONS[role];
+  const added = (granted ?? []).filter(isPermission).filter((p) => !NON_GRANTABLE.includes(p));
+  const removed = new Set((revoked ?? []).filter(isPermission).filter((p) => !NON_REVOCABLE.includes(p)));
+  return PERMISSIONS.filter(
+    (p) => (ROLE_PERMISSIONS[role].includes(p) || added.includes(p)) && !removed.has(p),
+  );
+}

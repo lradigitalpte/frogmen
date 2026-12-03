@@ -53,6 +53,10 @@ export interface OrganizationMember {
   name: string;
   email: string;
   role: AppRole;
+  /** Permissions added on top of the role for this person. */
+  grantedPermissions: string[];
+  /** Role permissions taken away from this person. */
+  revokedPermissions: string[];
   branches: Array<{
     branchId: string;
     branchName: string;
@@ -172,7 +176,13 @@ export const removeMember = (id: string) =>
   apiFetch<{ id: string }>(`/api/v1/members/${id}`, { method: "DELETE" });
 export const updateMember = (
   id: string,
-  body: { role?: AppRole; branchIds?: string[]; primaryBranchId?: string },
+  body: {
+    role?: AppRole;
+    branchIds?: string[];
+    primaryBranchId?: string;
+    grantedPermissions?: string[];
+    revokedPermissions?: string[];
+  },
 ) =>
   apiFetch<OrganizationMember[]>(`/api/v1/members/${id}`, {
     method: "PATCH",

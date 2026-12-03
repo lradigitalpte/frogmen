@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { inferPermission, satisfies } from "./permission.guard";
+import { ROLE_PERMISSIONS, type AppRole } from "./permissions";
 
-const can = (role: Parameters<typeof satisfies>[0], method: string, path: string) => {
+const can = (role: AppRole, method: string, path: string) => {
   const rule = inferPermission(method, path);
-  return rule !== "deny" && satisfies(role, rule);
+  return rule !== "deny" && satisfies(ROLE_PERMISSIONS[role], rule);
 };
 
 const ID = "6f1c2a7e-1111-4a5b-9c3d-123456789abc";

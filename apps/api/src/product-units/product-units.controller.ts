@@ -13,7 +13,6 @@ import {
   Session,
   type UserSession,
 } from "@thallesp/nestjs-better-auth";
-import { hasPermission } from "../security/permissions";
 import { SecurityContextService } from "../security/security-context.service";
 import { ProductUnitsService } from "./product-units.service";
 import { StockService } from "../stock/stock.service";
@@ -155,7 +154,7 @@ export class ProductUnitsController {
     });
 
     return this.productUnitsService.getById(this.orgId(session), id, {
-      canViewCost: hasPermission(context.role, "cost.read"),
+      canViewCost: context.permissions.includes("cost.read"),
     });
   }
 

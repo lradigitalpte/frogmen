@@ -111,6 +111,9 @@ export const members = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
     role: text("role").default("staff").notNull(),
+    /** Per-person exceptions to the role: permissions added on top of it, and ones taken away. */
+    grantedPermissions: text("granted_permissions").array().default([]).notNull(),
+    revokedPermissions: text("revoked_permissions").array().default([]).notNull(),
     createdAt: timestamp("created_at").notNull(),
   },
   (table) => [

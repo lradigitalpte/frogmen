@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  effectivePermissions,
   hasPermission,
   permissionsForRole,
   ROLE_PERMISSIONS,
@@ -53,5 +54,23 @@ describe("fixed RBAC permission matrix", () => {
     expect(hasPermission("accountant", "cost.read")).toBe(true);
     expect(hasPermission("staff", "cost.read")).toBe(false);
     expect(hasPermission("viewer", "cost.read")).toBe(false);
+  });
+
+  it("applies per-person grants and removals on top of the role", () => {
+    const perms = effectivePermissions("accountant", ["inventory.adjust"], ["invoices.post"]);
+    expect(perms).toContain("inventory.adjust");
+    expect(perms).not.toContain("invoices.post");
+    expect(perms).toContain("payments.record");
+  });
+
+  it("never grants user management or removes organization access", () => {
+    const perms = effectivePermissions("staff", ["members.manage", "not.a.permission"], ["organization.read"]);
+    expect(perms).not.toContain("members.manage");
+    expect(perms).not.toContain("not.a.permission");
+    expect(perms).toContain("organization.read");
+  });
+
+  it("ignores overrides for owners and admins", () => {
+    expect(effectivePermissions("admin", [], ["audit.read"])).toContain("audit.read");
   });
 });

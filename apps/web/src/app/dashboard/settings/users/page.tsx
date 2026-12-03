@@ -4,10 +4,12 @@ import {
   ActionList,
   Badge,
   Banner,
+  BlockStack,
   Button,
   ButtonGroup,
   Checkbox,
   Icon,
+  InlineStack,
   Modal,
   Popover,
   RadioButton,
@@ -72,6 +74,8 @@ function initials(name: string, email: string) {
 
 const roleOptions = ASSIGNABLE.map((r) => ({ label: roleLabel(r), value: r }));
 const isGlobal = (role: AppRole) => role === "owner" || role === "admin";
+/** Only comes with the Admin role — otherwise someone could hand themselves anything. */
+const ADMIN_ONLY = new Set(["members.manage"]);
 
 function UsersInner() {
   const { showError, showSuccess } = useToast();
@@ -96,6 +100,8 @@ function UsersInner() {
   const [accessFor, setAccessFor] = useState<OrganizationMember | null>(null);
   const [accessBranches, setAccessBranches] = useState<string[]>([]);
   const [accessPrimary, setAccessPrimary] = useState<string>("");
+  const [permsFor, setPermsFor] = useState<OrganizationMember | null>(null);
+  const [permDraft, setPermDraft] = useState<string[]>([]);
   const [removing, setRemoving] = useState<OrganizationMember | null>(null);
   const [pendingCancel, setPendingCancel] = useState<OrganizationInvitation | null>(null);
 
@@ -196,6 +202,36 @@ function UsersInner() {
       await load();
     } catch (error) {
       showError(error instanceof Error ? error.message : "Couldn't update branch access");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  // ── Per-person permissions ──
+  function memberPermissions(member: OrganizationMember) {
+    const base = rolePerms[member.role] ?? [];
+    return [...new Set([...base, ...member.grantedPermissions])].filter((p) => !member.revokedPermissions.includes(p));
+  }
+
+  function openPerms(member: OrganizationMember) {
+    setPermsFor(member);
+    setPermDraft(memberPermissions(member));
+  }
+
+  async function savePerms() {
+    if (!permsFor) return;
+    const base = rolePerms[permsFor.role] ?? [];
+    setBusyId(permsFor.id);
+    try {
+      await updateMember(permsFor.id, {
+        grantedPermissions: permDraft.filter((p) => !base.includes(p)),
+        revokedPermissions: base.filter((p) => !permDraft.includes(p)),
+      });
+      showSuccess(`Permissions updated for ${permsFor.name} — they apply on their next click`);
+      setPermsFor(null);
+      await load();
+    } catch (error) {
+      showError(error instanceof Error ? error.message : "Couldn't update permissions");
     } finally {
       setBusyId(null);
     }
@@ -359,7 +395,7 @@ function UsersInner() {
           </div>
           <p className="brs-hero__rule">
             <b>Owners and admins</b> see every branch. <b>Everyone else</b> only sees the branches you assign them,
-            and the API checks their role on every request.
+            and the API checks their permissions on every request.
           </p>
         </section>
 
@@ -431,6 +467,18 @@ function UsersInner() {
                               onChange={(v) => void changeRole(member, v as AppRole)}
                             />
                             <small>{ROLE_INFO[member.role]?.summary}</small>
+                            {member.grantedPermissions.length || member.revokedPermissions.length ? (
+                              <span>
+                                <Badge tone="info" size="small">
+                                  {`Custom: ${[
+                                    member.grantedPermissions.length ? `+${member.grantedPermissions.length}` : "",
+                                    member.revokedPermissions.length ? `−${member.revokedPermissions.length}` : "",
+                                  ]
+                                    .filter(Boolean)
+                                    .join(" ")}`}
+                                </Badge>
+                              </span>
+                            ) : null}
                           </>
                         )}
                       </span>
@@ -452,9 +500,14 @@ function UsersInner() {
                       </span>
                       <span className="usr-actions">
                         {!isGlobal(member.role) && !locked ? (
-                          <Button size="slim" disabled={busy} onClick={() => openAccess(member)}>
-                            Branches
-                          </Button>
+                          <>
+                            <Button size="slim" disabled={busy} onClick={() => openPerms(member)}>
+                              Permissions
+                            </Button>
+                            <Button size="slim" disabled={busy} onClick={() => openAccess(member)}>
+                              Branches
+                            </Button>
+                          </>
                         ) : null}
                         {!locked ? (
                           <Popover
@@ -542,7 +595,8 @@ function UsersInner() {
               </table>
             </div>
             <p className="pl-foot usr-matrix__foot">
-              Roles are fixed so access stays predictable. Everyone except Viewers can also add calendar events.
+              These are the defaults for each role. To give one person more or less, use Permissions next to their
+              name on the People tab. Everyone except Viewers can also add calendar events.
             </p>
           </section>
         ) : null}
@@ -765,6 +819,71 @@ function UsersInner() {
             })}
             {!accessBranches.length ? <p className="usr-add__error">Choose at least one branch.</p> : null}
           </div>
+        </Modal.Section>
+      </Modal>
+
+      {/* ── Per-person permissions ── */}
+      <Modal
+        open={Boolean(permsFor)}
+        onClose={() => setPermsFor(null)}
+        title={`Permissions for ${permsFor?.name ?? ""}`}
+        size="large"
+        primaryAction={{
+          content: "Save",
+          loading: busyId === permsFor?.id,
+          onAction: () => void savePerms(),
+        }}
+        secondaryActions={[
+          {
+            content: `Reset to ${roleLabel(permsFor?.role)} defaults`,
+            disabled: busyId === permsFor?.id,
+            onAction: () => setPermDraft(rolePerms[permsFor?.role ?? ""] ?? []),
+          },
+          { content: "Cancel", onAction: () => setPermsFor(null) },
+        ]}
+      >
+        <Modal.Section>
+          <BlockStack gap="400">
+            <Text as="p" tone="subdued">
+              Starts from what a {roleLabel(permsFor?.role)} can do. Tick anything extra this person needs, or untick
+              something they shouldn&apos;t have. Changes apply only to {permsFor?.name} and still respect their branches.
+            </Text>
+            {PERMISSION_GROUPS.map((group) => (
+              <BlockStack key={group.title} gap="200">
+                <Text as="h3" variant="headingSm">
+                  {group.title}
+                </Text>
+                {group.items.map(([perm, label]) => {
+                  const inRole = (rolePerms[permsFor?.role ?? ""] ?? []).includes(perm);
+                  const on = permDraft.includes(perm);
+                  const adminOnly = ADMIN_ONLY.has(perm);
+                  return (
+                    <InlineStack key={perm} gap="200" blockAlign="center">
+                      <Checkbox
+                        label={label}
+                        checked={on}
+                        disabled={adminOnly && !inRole}
+                        helpText={adminOnly && !inRole ? "Only comes with the Admin role" : undefined}
+                        onChange={(checked) =>
+                          setPermDraft((cur) => (checked ? [...new Set([...cur, perm])] : cur.filter((p) => p !== perm)))
+                        }
+                      />
+                      {on && !inRole ? (
+                        <Badge tone="success" size="small">
+                          Added
+                        </Badge>
+                      ) : null}
+                      {!on && inRole ? (
+                        <Badge tone="attention" size="small">
+                          Removed
+                        </Badge>
+                      ) : null}
+                    </InlineStack>
+                  );
+                })}
+              </BlockStack>
+            ))}
+          </BlockStack>
         </Modal.Section>
       </Modal>
 

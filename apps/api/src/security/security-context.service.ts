@@ -13,7 +13,7 @@ import {
   type Database,
 } from "@frog1/db";
 import { DATABASE } from "../database/database.constants";
-import { normalizeRole, permissionsForRole } from "./permissions";
+import { effectivePermissions, normalizeRole } from "./permissions";
 import type { SecurityContext } from "./security-context";
 
 @Injectable()
@@ -123,7 +123,7 @@ export class SecurityContextService {
       userId: input.userId,
       memberId: member.id,
       role,
-      permissions: permissionsForRole(role),
+      permissions: effectivePermissions(role, member.grantedPermissions, member.revokedPermissions),
       branchScope: requestedAll ? "all" : "single",
       activeBranchId,
       branches: availableBranches,

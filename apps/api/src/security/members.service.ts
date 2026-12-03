@@ -25,7 +25,16 @@ import { DATABASE } from "../database/database.constants";
 import { escapeHtml } from "@frog1/shared";
 import { provisionOrganizationUser } from "../auth/provision-user";
 import { MailService } from "../mail/mail.service";
-import { normalizeRole, ROLES, type AppRole } from "./permissions";
+import {
+  isPermission,
+  NON_GRANTABLE,
+  NON_REVOCABLE,
+  normalizeRole,
+  ROLE_PERMISSIONS,
+  ROLES,
+  type AppRole,
+  type Permission,
+} from "./permissions";
 import type { SecurityContext } from "./security-context";
 
 @Injectable()
@@ -44,6 +53,8 @@ export class MembersService {
         name: users.name,
         email: users.email,
         role: members.role,
+        grantedPermissions: members.grantedPermissions,
+        revokedPermissions: members.revokedPermissions,
         createdAt: members.createdAt,
       })
       .from(members)
@@ -65,6 +76,7 @@ export class MembersService {
     return rows.map((member) => ({
       ...member,
       role: normalizeRole(member.role),
+      ...normalizeOverrides(normalizeRole(member.role), member.grantedPermissions, member.revokedPermissions),
       branches: assignments.filter(
         (assignment) => assignment.memberId === member.id,
       ),
@@ -112,7 +124,13 @@ export class MembersService {
   async update(
     context: SecurityContext,
     memberId: string,
-    input: { role?: string; branchIds?: string[]; primaryBranchId?: string },
+    input: {
+      role?: string;
+      branchIds?: string[];
+      primaryBranchId?: string;
+      grantedPermissions?: string[];
+      revokedPermissions?: string[];
+    },
   ) {
     const [target] = await this.db
       .select()
@@ -148,6 +166,32 @@ export class MembersService {
       throw new ForbiddenException("Only the owner can change an admin's role");
     }
 
+    const changingOverrides = input.grantedPermissions !== undefined || input.revokedPermissions !== undefined;
+    if (changingOverrides) {
+      if (context.role !== "owner" && context.role !== "admin") {
+        throw new ForbiddenException("Only owners and admins can change someone's permissions");
+      }
+      if (target.userId === context.userId) {
+        throw new BadRequestException("You can't change your own permissions");
+      }
+      if (nextRole === "owner" || nextRole === "admin") {
+        throw new BadRequestException("Owners and admins already have every permission");
+      }
+      const unknown = [...(input.grantedPermissions ?? []), ...(input.revokedPermissions ?? [])].find(
+        (p) => !isPermission(p),
+      );
+      if (unknown) throw new BadRequestException(`Unknown permission: ${unknown}`);
+      if (input.grantedPermissions?.some((p) => NON_GRANTABLE.includes(p as Permission))) {
+        throw new BadRequestException("Managing users can only come with the Admin role");
+      }
+    }
+    // Keep only overrides that still differ from the (possibly new) role.
+    const overrides = normalizeOverrides(
+      nextRole,
+      input.grantedPermissions ?? target.grantedPermissions,
+      input.revokedPermissions ?? target.revokedPermissions,
+    );
+
     // Roles below admin only see their assigned branches; without any they'd be locked out.
     if (!["owner", "admin"].includes(nextRole) && !input.branchIds) {
       const [assigned] = await this.db
@@ -164,10 +208,10 @@ export class MembersService {
     }
 
     await this.db.transaction(async (transaction) => {
-      if (input.role) {
+      if (input.role || changingOverrides) {
         await transaction
           .update(members)
-          .set({ role: nextRole })
+          .set({ role: nextRole, ...overrides })
           .where(eq(members.id, memberId));
       }
 
@@ -651,4 +695,22 @@ Sign in with the email address ${input.recipientEmail} and the temporary passwor
       };
     }
   }
+}
+
+/** Drops overrides that match the role anyway, unknown names and ones that can't be changed. */
+function normalizeOverrides(
+  role: AppRole,
+  granted: readonly string[] | null | undefined,
+  revoked: readonly string[] | null | undefined,
+) {
+  if (role === "owner" || role === "admin") return { grantedPermissions: [], revokedPermissions: [] };
+  const base = ROLE_PERMISSIONS[role];
+  return {
+    grantedPermissions: [...new Set(granted ?? [])].filter(
+      (p): p is Permission => isPermission(p) && !base.includes(p) && !NON_GRANTABLE.includes(p),
+    ),
+    revokedPermissions: [...new Set(revoked ?? [])].filter(
+      (p): p is Permission => isPermission(p) && base.includes(p) && !NON_REVOCABLE.includes(p),
+    ),
+  };
 }

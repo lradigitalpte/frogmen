@@ -6,7 +6,7 @@ import {
 } from "@nestjs/common";
 import { Reflector } from "@nestjs/core";
 import type { Request } from "express";
-import { hasPermission, type Permission } from "./permissions";
+import type { Permission } from "./permissions";
 import { PERMISSION_METADATA } from "./require-permission.decorator";
 import { SecurityContextService } from "./security-context.service";
 
@@ -149,10 +149,11 @@ export function inferPermission(method: string, path: string): PermissionRule | 
   return info.write ? "deny" : "organization.read";
 }
 
-export function satisfies(role: Parameters<typeof hasPermission>[0], rule: PermissionRule) {
+/** Checks a rule against a person's effective permissions (role plus their own overrides). */
+export function satisfies(permissions: readonly Permission[], rule: PermissionRule) {
   if (!rule) return true;
   const list = typeof rule === "string" ? [rule] : rule;
-  return list.some((permission) => hasPermission(role, permission));
+  return list.some((permission) => permissions.includes(permission));
 }
 
 @Injectable()
@@ -195,7 +196,7 @@ export class PermissionGuard implements CanActivate {
     if (required === "deny") {
       throw new ForbiddenException("This action isn't available for your role");
     }
-    if (!satisfies(context.role, required)) {
+    if (!satisfies(context.permissions, required)) {
       const names = typeof required === "string" ? required : required?.join(" or ");
       throw new ForbiddenException(`Missing permission: ${names}`);
     }
