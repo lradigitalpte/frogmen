@@ -236,6 +236,8 @@ export const salesOrderLines = pgTable("sales_order_lines", {
     .notNull()
     .default("0"),
   warrantyPolicyId: uuid("warranty_policy_id"),
+  /** True when the line was set to "No warranty" — the product's default policy is not applied. */
+  warrantyOptOut: boolean("warranty_opt_out").notNull().default(false),
   supplyReference: varchar("supply_reference", { length: 120 }),
   createdAt: timestamp("created_at", { withTimezone: true })
     .notNull()

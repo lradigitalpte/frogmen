@@ -38,6 +38,10 @@ import { formatMoney } from "@/components/sales/format-money";
 import { LineItemDescription } from "@/components/sales/line-item-description";
 import { DealThreadPanel } from "@/components/sales/deal-thread-panel";
 import { useToast } from "@/components/providers/toast-provider";
+import { useAccess } from "@/components/providers/access-provider";
+import { SalesLineWarrantyModal } from "@/components/warranty/sales-line-warranty-modal";
+import { salesLineWarrantyChoice } from "@/components/warranty/warranty-policy-picker";
+import { listWarrantyPolicies, type WarrantyPolicy } from "@/lib/warranty-api";
 import { formatAppDate } from "@/lib/format-date";
 import { formatQuantity } from "@/lib/format-quantity";
 import { copyText } from "@/lib/clipboard";
@@ -142,6 +146,24 @@ export function QuotationViewPage({ quotationId }: QuotationViewPageProps) {
   const [notesEditing, setNotesEditing] = useState(false);
   const [notesSaving, setNotesSaving] = useState(false);
   const [poUploading, setPoUploading] = useState(false);
+
+  const { can } = useAccess();
+  const canManageWarranty = can("warranty.manage");
+  const [warrantyPolicies, setWarrantyPolicies] = useState<WarrantyPolicy[]>([]);
+  const [warrantyLineIds, setWarrantyLineIds] = useState<string[] | null>(null);
+
+  useEffect(() => {
+    listWarrantyPolicies({ perPage: 200 })
+      .then((result) => setWarrantyPolicies(result.data))
+      .catch(() => setWarrantyPolicies([]));
+  }, []);
+
+  function warrantyLabel(line: { warrantyPolicyId?: string | null; warrantyOptOut?: boolean }) {
+    if (line.warrantyOptOut) return "No warranty";
+    if (!line.warrantyPolicyId) return "Product default";
+    const policy = warrantyPolicies.find((p) => p.id === line.warrantyPolicyId);
+    return policy ? `${policy.name} (${policy.durationMonths} mo)` : "Warranty";
+  }
 
   useEffect(() => {
     async function load() {
@@ -535,6 +557,19 @@ export function QuotationViewPage({ quotationId }: QuotationViewPageProps) {
                         ) : line.productUnitId ? (
                           <small>Serial-tracked item</small>
                         ) : null}
+                        {line.productId ? (
+                          <small>
+                            Warranty: {warrantyLabel(line)}
+                            {!isCancelled && canManageWarranty ? (
+                              <>
+                                {" · "}
+                                <Link onClick={() => setWarrantyLineIds(line.sourceLines.map((source) => source.id))}>
+                                  Change
+                                </Link>
+                              </>
+                            ) : null}
+                          </small>
+                        ) : null}
                       </div>
                       <span className="qv-num" data-label="Qty">{formatQuantity(line.quantity)}</span>
                       <span className="qv-num" data-label="Unit price">{money(line.unitPrice)}</span>
@@ -880,6 +915,24 @@ export function QuotationViewPage({ quotationId }: QuotationViewPageProps) {
           </Text>
         </Modal.Section>
       </Modal>
+
+      {warrantyLineIds ? (() => {
+        const first = lines.find((l) => l.id === warrantyLineIds[0]);
+        return (
+          <SalesLineWarrantyModal
+            open
+            initialChoice={first ? salesLineWarrantyChoice(first) : ""}
+            policies={warrantyPolicies}
+            productName={first?.description ?? "Line"}
+            salesOrderLineIds={warrantyLineIds}
+            onClose={() => setWarrantyLineIds(null)}
+            onSaved={() => {
+              showSuccess("Warranty updated");
+              void getQuotation(q.id).then(setQuotation).catch(() => undefined);
+            }}
+          />
+        );
+      })() : null}
     </AppPage>
   );
 }

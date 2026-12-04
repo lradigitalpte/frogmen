@@ -11,6 +11,7 @@ import {
   eq,
   asc,
   ilike,
+  inArray,
   isNotNull,
   isNull,
   ne,
@@ -27,6 +28,7 @@ import {
   productUnits,
   products,
   salesOrderLines,
+  salesOrders,
   warrantyPolicies,
   warrantyRegistrations,
   type Database,
@@ -36,6 +38,9 @@ import type {
   CreateWarrantyDto,
   ListWarrantiesQuery,
   SearchSalesQuery,
+  SetSalesLinesWarrantyDto,
+  UpdateWarrantyDto,
+  VoidWarrantyDto,
 } from "./dto/warranty.dto";
 import { WarrantyPoliciesService } from "./warranty-policies.service";
 import {
@@ -101,6 +106,10 @@ export class WarrantiesService {
 
     if (query.productUnitId) {
       filters.push(eq(warrantyRegistrations.productUnitId, query.productUnitId));
+    }
+
+    if (query.invoiceId) {
+      filters.push(eq(warrantyRegistrations.invoiceId, query.invoiceId));
     }
 
     // Status is derived from the stored status plus the end date (see
@@ -604,6 +613,7 @@ export class WarrantiesService {
         quantity: invoiceLines.quantity,
         defaultWarrantyPolicyId: products.defaultWarrantyPolicyId,
         lineWarrantyPolicyId: salesOrderLines.warrantyPolicyId,
+        lineWarrantyOptOut: salesOrderLines.warrantyOptOut,
       })
       .from(invoiceLines)
       .innerJoin(invoices, eq(invoiceLines.invoiceId, invoices.id))
@@ -635,12 +645,13 @@ export class WarrantiesService {
 
     const data = dedupedRows
       .slice(0, perPage)
-      .map(({ unitSerialNumber, lineSerialNumbers, ...row }) => ({
+      .map(({ unitSerialNumber, lineSerialNumbers, lineWarrantyOptOut, ...row }) => ({
         ...row,
         serialNumber: unitSerialNumber ?? joinLineSerials(lineSerialNumbers),
         soldAt: formatDateOnly(row.postedAt ?? row.invoiceDate),
-        resolvedPolicyId:
-          row.lineWarrantyPolicyId ?? row.defaultWarrantyPolicyId ?? null,
+        resolvedPolicyId: lineWarrantyOptOut
+          ? null
+          : (row.lineWarrantyPolicyId ?? row.defaultWarrantyPolicyId ?? null),
       }));
 
     return {
@@ -654,7 +665,12 @@ export class WarrantiesService {
     };
   }
 
-  async registerFromInvoicePost(organizationId: string, invoiceId: string) {
+  async registerFromInvoicePost(
+    organizationId: string,
+    invoiceId: string,
+    /** Only these invoice lines (used when a line's warranty is set after posting). */
+    onlyInvoiceLineIds?: ReadonlySet<string>,
+  ) {
     const [invoice] = await this.db
       .select()
       .from(invoices)
@@ -713,17 +729,21 @@ export class WarrantiesService {
         continue;
       }
 
+      if (onlyInvoiceLineIds && !onlyInvoiceLineIds.has(row.line.id)) {
+        continue;
+      }
+
       if (row.product.type === "service" && !row.salesLine?.warrantyPolicyId) {
         continue;
       }
 
-      const policyId =
-        row.salesLine?.warrantyPolicyId ?? row.product.defaultWarrantyPolicyId;
+      const policyId = resolveLinePolicyId(row.salesLine, row.product);
 
       if (!policyId) {
         continue;
       }
 
+      // Voided ones don't count, so a warranty that was removed can be given again.
       const [existing] = await this.db
         .select({ id: warrantyRegistrations.id })
         .from(warrantyRegistrations)
@@ -731,6 +751,7 @@ export class WarrantiesService {
           and(
             eq(warrantyRegistrations.organizationId, organizationId),
             eq(warrantyRegistrations.invoiceLineId, row.line.id),
+            ne(warrantyRegistrations.status, "voided"),
             row.line.productUnitId
               ? eq(warrantyRegistrations.productUnitId, row.line.productUnitId)
               : sql`true`,
@@ -898,6 +919,246 @@ export class WarrantiesService {
     return this.getById(organizationId, updated.id);
   }
 
+  private async getRegistration(organizationId: string, id: string) {
+    const [reg] = await this.db
+      .select()
+      .from(warrantyRegistrations)
+      .where(
+        and(
+          eq(warrantyRegistrations.id, id),
+          eq(warrantyRegistrations.organizationId, organizationId),
+        ),
+      )
+      .limit(1);
+
+    if (!reg) {
+      throw new NotFoundException("Warranty registration not found");
+    }
+
+    return reg;
+  }
+
+  /** Change a warranty's policy (end date follows the new length) and notes. */
+  async update(organizationId: string, id: string, input: UpdateWarrantyDto) {
+    const reg = await this.getRegistration(organizationId, id);
+
+    if (reg.status === "voided") {
+      throw new BadRequestException("Restore this warranty before changing it");
+    }
+
+    const patch: Partial<typeof warrantyRegistrations.$inferInsert> = {
+      updatedAt: new Date(),
+    };
+
+    if (input.policyId && input.policyId !== reg.policyId) {
+      const policy = await this.warrantyPoliciesService.getById(
+        organizationId,
+        input.policyId,
+      );
+      patch.policyId = policy.id;
+      if (reg.startsAt) {
+        patch.endsAt = addMonthsToDate(
+          formatDateOnly(reg.startsAt),
+          policy.durationMonths,
+        );
+      }
+    }
+
+    if (input.notes !== undefined) {
+      patch.notes = input.notes?.trim() || null;
+    }
+
+    await this.db
+      .update(warrantyRegistrations)
+      .set(patch)
+      .where(eq(warrantyRegistrations.id, reg.id));
+
+    return this.getById(organizationId, id);
+  }
+
+  /** Void (remove) a warranty. The record is kept so it can be restored and audited. */
+  async voidRegistration(
+    organizationId: string,
+    id: string,
+    input: VoidWarrantyDto = {},
+  ) {
+    const reg = await this.getRegistration(organizationId, id);
+
+    if (reg.status !== "voided") {
+      const reason = input.reason?.trim();
+      await this.db
+        .update(warrantyRegistrations)
+        .set({
+          status: "voided",
+          notes: appendNote(reg.notes, reason ? `Voided: ${reason}` : "Voided"),
+          updatedAt: new Date(),
+        })
+        .where(eq(warrantyRegistrations.id, reg.id));
+    }
+
+    return this.getById(organizationId, id);
+  }
+
+  async restore(organizationId: string, id: string) {
+    const reg = await this.getRegistration(organizationId, id);
+
+    if (reg.status !== "voided") {
+      throw new BadRequestException("This warranty isn't voided");
+    }
+
+    if (reg.invoiceId) {
+      const [invoice] = await this.db
+        .select({ state: invoices.state })
+        .from(invoices)
+        .where(eq(invoices.id, reg.invoiceId))
+        .limit(1);
+      if (invoice?.state === "cancelled") {
+        throw new BadRequestException(
+          "The invoice for this warranty was cancelled, so it can't be restored",
+        );
+      }
+    }
+
+    if (reg.productUnitId) {
+      await this.assertSerialNotAlreadyRegistered(organizationId, reg.productUnitId);
+    }
+
+    await this.db
+      .update(warrantyRegistrations)
+      .set({
+        status: reg.startsAt ? "active" : "pending_delivery",
+        notes: appendNote(reg.notes, "Restored"),
+        updatedAt: new Date(),
+      })
+      .where(eq(warrantyRegistrations.id, reg.id));
+
+    return this.getById(organizationId, id);
+  }
+
+  /**
+   * Set the warranty on confirmed order lines (also used from an invoice). Warranties already
+   * issued for those lines follow: they switch policy, are voided for "No warranty", or are
+   * created when the invoice is already posted.
+   */
+  async setSalesLinesWarranty(
+    organizationId: string,
+    input: SetSalesLinesWarrantyDto,
+  ) {
+    const ids = [...new Set(input.salesOrderLineIds ?? [])].filter(Boolean);
+    if (ids.length === 0) {
+      throw new BadRequestException("Choose at least one line");
+    }
+
+    const policyId = input.warrantyPolicyId || null;
+    const optOut = policyId === null && (input.warrantyOptOut ?? true);
+    if (policyId) {
+      await this.warrantyPoliciesService.getById(organizationId, policyId);
+    }
+
+    const rows = await this.db
+      .select({
+        lineId: salesOrderLines.id,
+        orderState: salesOrders.state,
+        defaultPolicyId: products.defaultWarrantyPolicyId,
+      })
+      .from(salesOrderLines)
+      .innerJoin(salesOrders, eq(salesOrders.id, salesOrderLines.salesOrderId))
+      .leftJoin(products, eq(products.id, salesOrderLines.productId))
+      .where(
+        and(
+          inArray(salesOrderLines.id, ids),
+          eq(salesOrders.organizationId, organizationId),
+          isNull(salesOrders.deletedAt),
+        ),
+      );
+
+    if (rows.length !== ids.length) {
+      throw new NotFoundException("Order line not found");
+    }
+    if (rows.some((row) => row.orderState === "cancelled")) {
+      throw new BadRequestException("This order was cancelled");
+    }
+
+    await this.db
+      .update(salesOrderLines)
+      .set({ warrantyPolicyId: policyId, warrantyOptOut: optOut, updatedAt: new Date() })
+      .where(inArray(salesOrderLines.id, ids));
+
+    const toRegister = new Map<string, Set<string>>();
+
+    for (const row of rows) {
+      const effectiveId = optOut ? null : (policyId ?? row.defaultPolicyId);
+      const live = await this.db
+        .select()
+        .from(warrantyRegistrations)
+        .where(
+          and(
+            eq(warrantyRegistrations.organizationId, organizationId),
+            eq(warrantyRegistrations.salesOrderLineId, row.lineId),
+            ne(warrantyRegistrations.status, "voided"),
+          ),
+        );
+
+      if (!effectiveId) {
+        for (const reg of live) {
+          await this.db
+            .update(warrantyRegistrations)
+            .set({
+              status: "voided",
+              notes: appendNote(reg.notes, "Voided: warranty removed from the order line"),
+              updatedAt: new Date(),
+            })
+            .where(eq(warrantyRegistrations.id, reg.id));
+        }
+        continue;
+      }
+
+      const policy = await this.warrantyPoliciesService.getById(
+        organizationId,
+        effectiveId,
+      );
+      for (const reg of live) {
+        if (reg.policyId === policy.id) continue;
+        await this.db
+          .update(warrantyRegistrations)
+          .set({
+            policyId: policy.id,
+            endsAt: reg.startsAt
+              ? addMonthsToDate(formatDateOnly(reg.startsAt), policy.durationMonths)
+              : reg.endsAt,
+            updatedAt: new Date(),
+          })
+          .where(eq(warrantyRegistrations.id, reg.id));
+      }
+
+      // Posted invoice lines with no live warranty yet get one now.
+      const postedLines = await this.db
+        .select({ invoiceId: invoices.id, invoiceLineId: invoiceLines.id })
+        .from(invoiceLines)
+        .innerJoin(invoices, eq(invoices.id, invoiceLines.invoiceId))
+        .where(
+          and(
+            eq(invoiceLines.salesOrderLineId, row.lineId),
+            eq(invoices.organizationId, organizationId),
+            eq(invoices.state, "posted"),
+            isNull(invoices.deletedAt),
+          ),
+        );
+      for (const posted of postedLines) {
+        if (live.some((reg) => reg.invoiceLineId === posted.invoiceLineId)) continue;
+        const set = toRegister.get(posted.invoiceId) ?? new Set<string>();
+        set.add(posted.invoiceLineId);
+        toRegister.set(posted.invoiceId, set);
+      }
+    }
+
+    for (const [invoiceId, lineIds] of toRegister) {
+      await this.registerFromInvoicePost(organizationId, invoiceId, lineIds);
+    }
+
+    return { updated: ids.length };
+  }
+
   private async assertSerialNotAlreadyRegistered(
     organizationId: string,
     productUnitId: string,
@@ -920,6 +1181,20 @@ export class WarrantiesService {
       );
     }
   }
+}
+
+function appendNote(existing: string | null, note: string): string {
+  const stamped = `${note} (${new Date().toISOString().slice(0, 10)})`;
+  return existing?.trim() ? `${existing.trim()}\n${stamped}` : stamped;
+}
+
+/** The policy a sold line gets: its own, none when opted out, else the product default. */
+function resolveLinePolicyId(
+  salesLine: { warrantyPolicyId: string | null; warrantyOptOut: boolean } | null | undefined,
+  product: { defaultWarrantyPolicyId: string | null } | null | undefined,
+): string | null {
+  if (salesLine?.warrantyOptOut) return null;
+  return salesLine?.warrantyPolicyId ?? product?.defaultWarrantyPolicyId ?? null;
 }
 
 /** Invoice-line serials (recorded after dropship arrival) as one warranty serial value. */

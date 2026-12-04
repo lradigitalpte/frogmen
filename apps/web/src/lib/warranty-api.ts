@@ -185,6 +185,7 @@ export function listWarranties(
     status?: "pending_delivery" | "active" | "expired" | "voided";
     productId?: string;
     productUnitId?: string;
+    invoiceId?: string;
     expiringSoon?: boolean;
     sort?: WarrantySort;
     page?: number;
@@ -216,6 +217,41 @@ export function createWarranty(input: {
 }) {
   return apiFetch<WarrantyRegistration>("/api/v1/warranties", {
     method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function updateWarranty(
+  id: string,
+  input: { policyId?: string; notes?: string | null },
+) {
+  return apiFetch<WarrantyRegistration>(`/api/v1/warranties/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify(input),
+  });
+}
+
+export function voidWarranty(id: string, input: { reason?: string } = {}) {
+  return apiFetch<WarrantyRegistration>(`/api/v1/warranties/${id}/void`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function restoreWarranty(id: string) {
+  return apiFetch<WarrantyRegistration>(`/api/v1/warranties/${id}/restore`, {
+    method: "POST",
+  });
+}
+
+/** Set the warranty on confirmed order lines; warranties already issued for them follow. */
+export function setSalesLinesWarranty(input: {
+  salesOrderLineIds: string[];
+  warrantyPolicyId: string | null;
+  warrantyOptOut?: boolean;
+}) {
+  return apiFetch<{ updated: number }>("/api/v1/warranties/sales-lines", {
+    method: "PATCH",
     body: JSON.stringify(input),
   });
 }

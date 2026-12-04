@@ -46,6 +46,14 @@ describe("PermissionGuard route rules", () => {
     expect(inferPermission("POST", `/api/v1/purchase-orders/${ID}/receipts`)).toBe("purchasing.write");
   });
 
+  it("requires warranty.manage to change, void or restore a warranty", () => {
+    expect(inferPermission("PATCH", `/api/v1/warranties/${ID}`)).toBe("warranty.manage");
+    expect(inferPermission("POST", `/api/v1/warranties/${ID}/void`)).toBe("warranty.manage");
+    expect(inferPermission("POST", `/api/v1/warranties/${ID}/restore`)).toBe("warranty.manage");
+    expect(inferPermission("PATCH", "/api/v1/warranties/sales-lines")).toBe("warranty.manage");
+    expect(can("viewer", "POST", `/api/v1/warranties/${ID}/void`)).toBe(false);
+  });
+
   it("refuses writes to resources without a rule", () => {
     expect(inferPermission("POST", "/api/v1/something-new")).toBe("deny");
     expect(inferPermission("GET", "/api/v1/something-new")).toBe("organization.read");

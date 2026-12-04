@@ -1,6 +1,17 @@
 "use client";
 
-import { Badge, Banner, Button, Icon, SkeletonBodyText, SkeletonDisplayText } from "@shopify/polaris";
+import {
+  Badge,
+  Banner,
+  BlockStack,
+  Button,
+  Icon,
+  Modal,
+  SkeletonBodyText,
+  SkeletonDisplayText,
+  Text,
+  TextField,
+} from "@shopify/polaris";
 import {
   ChevronRightIcon,
   DuplicateIcon,
@@ -16,8 +27,17 @@ import { useToast } from "@/components/providers/toast-provider";
 import { formatAppDate } from "@/lib/format-date";
 import { formatQuantity } from "@/lib/format-quantity";
 import { cn } from "@/lib/utils";
-import { getWarranty, listWarranties, type WarrantyRegistration } from "@/lib/warranty-api";
+import { useAccess } from "@/components/providers/access-provider";
+import {
+  getWarranty,
+  listWarranties,
+  restoreWarranty,
+  updateWarranty,
+  voidWarranty,
+  type WarrantyRegistration,
+} from "@/lib/warranty-api";
 import { ConfirmDeliveryModal } from "./confirm-delivery-modal";
+import { WarrantyPolicyPicker } from "./warranty-policy-picker";
 
 interface WarrantyDetailPageProps {
   warrantyId: string;
@@ -77,6 +97,29 @@ export function WarrantyDetailPage({ warrantyId }: WarrantyDetailPageProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [deliveryOpen, setDeliveryOpen] = useState(false);
+  const { can } = useAccess();
+  const canManage = can("warranty.manage");
+  const [policyOpen, setPolicyOpen] = useState(false);
+  const [policyDraft, setPolicyDraft] = useState("");
+  const [voidOpen, setVoidOpen] = useState(false);
+  const [voidReason, setVoidReason] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  async function runAction(action: () => Promise<WarrantyRegistration>, success: string) {
+    setSaving(true);
+    setActionError(null);
+    try {
+      setWarranty(await action());
+      showSuccess(success);
+      return true;
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Something went wrong");
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  }
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -214,12 +257,49 @@ export function WarrantyDetailPage({ warrantyId }: WarrantyDetailPageProps) {
           ? undefined
           : { content: pending ? "Confirm delivery" : "Change delivery date", onAction: () => setDeliveryOpen(true) }
       }
-      secondaryActions={[{ content: "All warranties", url: "/dashboard/warranty" }]}
+      secondaryActions={[
+        ...(canManage && !voided
+          ? [
+              {
+                content: "Change policy",
+                onAction: () => {
+                  setPolicyDraft(w.policyId);
+                  setActionError(null);
+                  setPolicyOpen(true);
+                },
+              },
+              {
+                content: "Void warranty",
+                destructive: true,
+                onAction: () => {
+                  setVoidReason("");
+                  setActionError(null);
+                  setVoidOpen(true);
+                },
+              },
+            ]
+          : []),
+        ...(canManage && voided
+          ? [
+              {
+                content: "Restore warranty",
+                loading: saving,
+                onAction: () => void runAction(() => restoreWarranty(w.id), "Warranty restored"),
+              },
+            ]
+          : []),
+        { content: "All warranties", url: "/dashboard/warranty" },
+      ]}
       subtitle={w.policy?.name ?? "Warranty coverage"}
       title={w.displayProductName}
     >
       <div className="pl wd">
         {error ? <div className="ac-error">{error}</div> : null}
+        {actionError && !policyOpen && !voidOpen ? (
+          <Banner tone="critical" onDismiss={() => setActionError(null)}>
+            {actionError}
+          </Banner>
+        ) : null}
 
         {pending ? (
           <Banner tone="warning" action={{ content: "Confirm delivery", onAction: () => setDeliveryOpen(true) }}>
@@ -458,6 +538,68 @@ export function WarrantyDetailPage({ warrantyId }: WarrantyDetailPageProps) {
           showSuccess(pending ? "Delivery confirmed, coverage started" : "Delivery date updated");
         }}
       />
+
+      <Modal
+        open={policyOpen}
+        title="Change warranty policy"
+        onClose={() => setPolicyOpen(false)}
+        primaryAction={{
+          content: "Save policy",
+          loading: saving,
+          disabled: !policyDraft || policyDraft === w.policyId,
+          onAction: async () => {
+            if (await runAction(() => updateWarranty(w.id, { policyId: policyDraft }), "Warranty policy changed")) {
+              setPolicyOpen(false);
+            }
+          },
+        }}
+        secondaryActions={[{ content: "Cancel", onAction: () => setPolicyOpen(false) }]}
+      >
+        <Modal.Section>
+          <BlockStack gap="300">
+            {actionError ? <Banner tone="critical">{actionError}</Banner> : null}
+            <WarrantyPolicyPicker allowNone={false} label="Policy" value={policyDraft} onChange={setPolicyDraft} />
+            <Text as="p" tone="subdued" variant="bodySm">
+              {w.startsAt
+                ? `The end date is recalculated from the start date (${formatDate(w.startsAt)}).`
+                : "Coverage still starts on the delivery date."}
+            </Text>
+          </BlockStack>
+        </Modal.Section>
+      </Modal>
+
+      <Modal
+        open={voidOpen}
+        title="Void this warranty?"
+        onClose={() => setVoidOpen(false)}
+        primaryAction={{
+          content: "Void warranty",
+          destructive: true,
+          loading: saving,
+          onAction: async () => {
+            if (await runAction(() => voidWarranty(w.id, { reason: voidReason }), "Warranty voided")) {
+              setVoidOpen(false);
+            }
+          },
+        }}
+        secondaryActions={[{ content: "Keep it", onAction: () => setVoidOpen(false) }]}
+      >
+        <Modal.Section>
+          <BlockStack gap="300">
+            {actionError ? <Banner tone="critical">{actionError}</Banner> : null}
+            <Text as="p">
+              The customer is no longer covered. The record stays on file and you can restore it later.
+            </Text>
+            <TextField
+              autoComplete="off"
+              label="Reason (optional)"
+              placeholder="e.g. Sold without warranty"
+              value={voidReason}
+              onChange={setVoidReason}
+            />
+          </BlockStack>
+        </Modal.Section>
+      </Modal>
     </AppPage>
   );
 }

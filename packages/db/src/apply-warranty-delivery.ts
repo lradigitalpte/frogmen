@@ -23,6 +23,11 @@ export async function applyWarrantyDeliveryIfNeeded(connectionString: string) {
       ADD COLUMN IF NOT EXISTS delivery_note_id uuid REFERENCES delivery_notes(id) ON DELETE SET NULL;
     `);
 
+    await sql.unsafe(`
+      ALTER TABLE sales_order_lines
+      ADD COLUMN IF NOT EXISTS warranty_opt_out boolean NOT NULL DEFAULT false;
+    `);
+
     console.log("[db] warranty delivery columns and enum applied");
   } finally {
     await sql.end();

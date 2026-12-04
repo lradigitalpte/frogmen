@@ -110,7 +110,10 @@ export interface UpdateQuotationLineInput {
   discountPercent?: number;
   discountAmount?: number;
   taxRatePercent?: number;
+  /** A policy id, or null with warrantyOptOut false for the product default. */
   warrantyPolicyId?: string | null;
+  /** True for "No warranty". Defaults to true when warrantyPolicyId is null. */
+  warrantyOptOut?: boolean;
 }
 
 export interface AddQuotationLineInput {
@@ -123,6 +126,7 @@ export interface AddQuotationLineInput {
   discountPercent?: number;
   discountAmount?: number;
   taxRatePercent?: number;
+  /** Omitted: product default. null: no warranty. */
   warrantyPolicyId?: string | null;
   /** Placeholder serial / supplier ref when dropship (no warehouse unit). */
   supplyReference?: string;
@@ -615,6 +619,7 @@ export class QuotationsService {
       priceTax: String(amounts.priceTax),
       priceTotal: String(amounts.priceTotal),
       warrantyPolicyId: input.warrantyPolicyId ?? null,
+      warrantyOptOut: input.warrantyPolicyId === null,
     });
 
     await this.recomputeOrderTotals(
@@ -827,7 +832,11 @@ export class QuotationsService {
         priceTax: String(amounts.priceTax),
         priceTotal: String(amounts.priceTotal),
         ...(input.warrantyPolicyId !== undefined
-          ? { warrantyPolicyId: input.warrantyPolicyId }
+          ? {
+              warrantyPolicyId: input.warrantyPolicyId,
+              warrantyOptOut:
+                input.warrantyPolicyId === null && (input.warrantyOptOut ?? true),
+            }
           : {}),
         updatedAt: new Date(),
       })
@@ -1776,6 +1785,9 @@ export class QuotationsService {
           priceSubtotal: l.priceSubtotal,
           priceTax: l.priceTax,
           priceTotal: l.priceTotal,
+          warrantyPolicyId: l.warrantyPolicyId ?? null,
+          warrantyOptOut: l.warrantyOptOut ?? false,
+          supplyReference: l.supplyReference ?? null,
         })),
       );
       // Recompute new order totals

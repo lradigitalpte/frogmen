@@ -7,11 +7,36 @@ import {
   type WarrantyPolicy,
 } from "@/lib/warranty-api";
 
+/** Picker value for "use the product's default policy" on a sales line. */
+export const WARRANTY_PRODUCT_DEFAULT = "product-default";
+
+/** Picker value for a sales line: a policy id, "" for no warranty, or the product default. */
+export function salesLineWarrantyChoice(line: {
+  warrantyPolicyId?: string | null;
+  warrantyOptOut?: boolean;
+}): string {
+  if (line.warrantyOptOut) return "";
+  return line.warrantyPolicyId ?? WARRANTY_PRODUCT_DEFAULT;
+}
+
+/** API fields for a picker value (see salesLineWarrantyChoice). */
+export function salesLineWarrantyInput(choice: string): {
+  warrantyPolicyId: string | null;
+  warrantyOptOut: boolean;
+} {
+  if (choice === WARRANTY_PRODUCT_DEFAULT) {
+    return { warrantyPolicyId: null, warrantyOptOut: false };
+  }
+  return { warrantyPolicyId: choice || null, warrantyOptOut: !choice };
+}
+
 interface WarrantyPolicyPickerProps {
   label?: string;
   value: string;
   onChange: (value: string) => void;
   allowNone?: boolean;
+  /** Adds "Product default" (value WARRANTY_PRODUCT_DEFAULT). */
+  allowProductDefault?: boolean;
   activeOnly?: boolean;
   helpText?: string;
   labelHidden?: boolean;
@@ -25,6 +50,7 @@ export function WarrantyPolicyPicker({
   value,
   onChange,
   allowNone = true,
+  allowProductDefault = false,
   activeOnly = true,
   helpText,
   labelHidden,
@@ -56,6 +82,9 @@ export function WarrantyPolicyPicker({
   }, [loadPolicies]);
 
   const options = [
+    ...(allowProductDefault
+      ? [{ label: "Product default", value: WARRANTY_PRODUCT_DEFAULT }]
+      : []),
     ...(allowNone
       ? [{ label: "No warranty", value: "" }]
       : []),

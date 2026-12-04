@@ -48,6 +48,7 @@ import {
 import { RegisterPaymentModal } from "@/components/invoices/register-payment-modal";
 import { DeliveryNoteReviewModal } from "@/components/invoices/delivery-note-review-modal";
 import { EditInvoiceDetailsModal } from "@/components/invoices/edit-invoice-details-modal";
+import { InvoiceWarrantiesCard } from "@/components/warranty/invoice-warranties-card";
 import {
   confirmInvoice,
   cancelInvoice,
@@ -865,6 +866,14 @@ export function InvoiceViewPage({ invoiceId }: InvoiceViewPageProps) {
                 </dl>
               </BlockStack>
             </Card>
+
+            {!isCancelled ? (
+              <InvoiceWarrantiesCard
+                invoiceId={invoice.id}
+                isPosted={isPosted}
+                salesOrderId={invoice.salesOrderId}
+              />
+            ) : null}
 
             <Card>
               <BlockStack gap="300">

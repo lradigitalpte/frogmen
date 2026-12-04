@@ -15,7 +15,11 @@ import { DeleteIcon } from "@shopify/polaris-icons";
 import { groupSerializedLines } from "@frog1/shared";
 import { useCallback, useEffect, useState } from "react";
 import type { QuotationLine } from "@/lib/quotations-api";
-import { WarrantyPolicyPicker } from "@/components/warranty/warranty-policy-picker";
+import {
+  WarrantyPolicyPicker,
+  salesLineWarrantyChoice,
+  salesLineWarrantyInput,
+} from "@/components/warranty/warranty-policy-picker";
 import { listWarrantyPolicies, type WarrantyPolicy } from "@/lib/warranty-api";
 import {
   formatDiscountLabel,
@@ -40,6 +44,7 @@ interface QuotationLinesTableProps {
       discountAmount?: number;
       taxRatePercent?: number;
       warrantyPolicyId?: string | null;
+      warrantyOptOut?: boolean;
     },
   ) => Promise<void>;
   onDeleteLine: (lineId: string) => Promise<void>;
@@ -52,8 +57,8 @@ interface EditableLineState {
   discountMode: DiscountMode;
   discountValue: string;
   taxRatePercent: string;
-  /** "" means no warranty. */
-  warrantyPolicyId: string;
+  /** Picker choice: a policy id, "" for no warranty, or the product default. */
+  warranty: string;
 }
 
 function lineToState(line: QuotationLine): EditableLineState {
@@ -68,7 +73,7 @@ function lineToState(line: QuotationLine): EditableLineState {
         ? String(line.discountAmount ?? "0")
         : line.discountPercent,
     taxRatePercent: line.taxRatePercent,
-    warrantyPolicyId: line.warrantyPolicyId ?? "",
+    warranty: salesLineWarrantyChoice(line),
   };
 }
 
@@ -139,7 +144,7 @@ export function QuotationLinesTable({
         discountPercent: draft.discountMode === "percent" ? parsed : 0,
         discountAmount: draft.discountMode === "amount" ? parsed : 0,
         taxRatePercent: Number(draft.taxRatePercent),
-        warrantyPolicyId: draft.warrantyPolicyId || null,
+        ...salesLineWarrantyInput(draft.warranty),
       });
 
       setDrafts((current) => {
@@ -198,7 +203,7 @@ export function QuotationLinesTable({
       draft.discountMode !== savedMode ||
       draft.discountValue !== savedValue ||
       draft.taxRatePercent !== line.taxRatePercent ||
-      draft.warrantyPolicyId !== (line.warrantyPolicyId ?? "");
+      draft.warranty !== salesLineWarrantyChoice(line);
 
     return (
       <IndexTable.Row id={line.id} key={line.id} position={index}>
@@ -300,14 +305,13 @@ export function QuotationLinesTable({
           <div className="quotation-line-field">
             {warrantyPolicies ? (
               <WarrantyPolicyPicker
+                allowProductDefault
                 disabled={disabled}
                 label="Warranty"
                 labelHidden
                 policies={warrantyPolicies}
-                value={draft.warrantyPolicyId}
-                onChange={(value) =>
-                  updateDraft(line.id, { warrantyPolicyId: value })
-                }
+                value={draft.warranty}
+                onChange={(value) => updateDraft(line.id, { warranty: value })}
               />
             ) : null}
           </div>
@@ -376,11 +380,13 @@ export function QuotationLinesTable({
                   S/N: {line.serialNumbers.join(", ")}
                 </Text>
               ) : null}
-              {policyName(line.warrantyPolicyId) ? (
-                <InlineStack>
-                  <Badge tone="info">{`Warranty: ${policyName(line.warrantyPolicyId)}`}</Badge>
-                </InlineStack>
-              ) : null}
+              <InlineStack>
+                <Badge tone={line.warrantyOptOut ? undefined : "info"}>
+                  {line.warrantyOptOut
+                    ? "No warranty"
+                    : `Warranty: ${policyName(line.warrantyPolicyId) ?? "product default"}`}
+                </Badge>
+              </InlineStack>
             </div>
             <div className="quotation-grouped-line__metric">
               <Text as="span" tone="subdued" variant="bodySm">Qty</Text>

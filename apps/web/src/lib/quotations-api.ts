@@ -22,6 +22,8 @@ export interface QuotationLine {
   priceTotal: string;
   supplyReference?: string | null;
   warrantyPolicyId?: string | null;
+  /** "No warranty" chosen — the product default is not applied. */
+  warrantyOptOut?: boolean;
 }
 
 export interface QuotationActivity {
@@ -167,6 +169,7 @@ export interface UpdateQuotationLineInput {
   discountAmount?: number;
   taxRatePercent?: number;
   warrantyPolicyId?: string | null;
+  warrantyOptOut?: boolean;
 }
 
 function toQuery(params: ListQuotationsParams) {
