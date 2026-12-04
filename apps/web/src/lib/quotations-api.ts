@@ -21,6 +21,7 @@ export interface QuotationLine {
   priceTax: string;
   priceTotal: string;
   supplyReference?: string | null;
+  warrantyPolicyId?: string | null;
 }
 
 export interface QuotationActivity {

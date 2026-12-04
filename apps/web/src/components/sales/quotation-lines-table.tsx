@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  Badge,
   BlockStack,
   Button,
   EmptyState,
@@ -12,8 +13,10 @@ import {
 } from "@shopify/polaris";
 import { DeleteIcon } from "@shopify/polaris-icons";
 import { groupSerializedLines } from "@frog1/shared";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { QuotationLine } from "@/lib/quotations-api";
+import { WarrantyPolicyPicker } from "@/components/warranty/warranty-policy-picker";
+import { listWarrantyPolicies, type WarrantyPolicy } from "@/lib/warranty-api";
 import {
   formatDiscountLabel,
   inferDiscountMode,
@@ -36,6 +39,7 @@ interface QuotationLinesTableProps {
       discountPercent?: number;
       discountAmount?: number;
       taxRatePercent?: number;
+      warrantyPolicyId?: string | null;
     },
   ) => Promise<void>;
   onDeleteLine: (lineId: string) => Promise<void>;
@@ -48,6 +52,8 @@ interface EditableLineState {
   discountMode: DiscountMode;
   discountValue: string;
   taxRatePercent: string;
+  /** "" means no warranty. */
+  warrantyPolicyId: string;
 }
 
 function lineToState(line: QuotationLine): EditableLineState {
@@ -62,6 +68,7 @@ function lineToState(line: QuotationLine): EditableLineState {
         ? String(line.discountAmount ?? "0")
         : line.discountPercent,
     taxRatePercent: line.taxRatePercent,
+    warrantyPolicyId: line.warrantyPolicyId ?? "",
   };
 }
 
@@ -77,6 +84,27 @@ export function QuotationLinesTable({
   const [savingLineId, setSavingLineId] = useState<string | null>(null);
   const [deletingLineId, setDeletingLineId] = useState<string | null>(null);
   const [showIndividualLines, setShowIndividualLines] = useState(false);
+  const [warrantyPolicies, setWarrantyPolicies] = useState<WarrantyPolicy[] | undefined>();
+
+  useEffect(() => {
+    let cancelled = false;
+    listWarrantyPolicies({ activeOnly: true, perPage: 200 })
+      .then((result) => {
+        if (!cancelled) setWarrantyPolicies(result.data);
+      })
+      .catch(() => {
+        if (!cancelled) setWarrantyPolicies([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const policyName = (id?: string | null) => {
+    if (!id) return null;
+    const policy = warrantyPolicies?.find((item) => item.id === id);
+    return policy ? `${policy.name} (${policy.durationMonths} mo)` : "Warranty";
+  };
 
   const getDraft = useCallback(
     (line: QuotationLine) => drafts[line.id] ?? lineToState(line),
@@ -111,6 +139,7 @@ export function QuotationLinesTable({
         discountPercent: draft.discountMode === "percent" ? parsed : 0,
         discountAmount: draft.discountMode === "amount" ? parsed : 0,
         taxRatePercent: Number(draft.taxRatePercent),
+        warrantyPolicyId: draft.warrantyPolicyId || null,
       });
 
       setDrafts((current) => {
@@ -168,7 +197,8 @@ export function QuotationLinesTable({
       draft.unitPrice !== line.unitPrice ||
       draft.discountMode !== savedMode ||
       draft.discountValue !== savedValue ||
-      draft.taxRatePercent !== line.taxRatePercent;
+      draft.taxRatePercent !== line.taxRatePercent ||
+      draft.warrantyPolicyId !== (line.warrantyPolicyId ?? "");
 
     return (
       <IndexTable.Row id={line.id} key={line.id} position={index}>
@@ -267,6 +297,22 @@ export function QuotationLinesTable({
           </div>
         </IndexTable.Cell>
         <IndexTable.Cell>
+          <div className="quotation-line-field">
+            {warrantyPolicies ? (
+              <WarrantyPolicyPicker
+                disabled={disabled}
+                label="Warranty"
+                labelHidden
+                policies={warrantyPolicies}
+                value={draft.warrantyPolicyId}
+                onChange={(value) =>
+                  updateDraft(line.id, { warrantyPolicyId: value })
+                }
+              />
+            ) : null}
+          </div>
+        </IndexTable.Cell>
+        <IndexTable.Cell>
           <Text as="span" alignment="end" numeric>
             {formatMoney(line.priceSubtotal, currencyCode, decimalPlaces)}
           </Text>
@@ -330,6 +376,11 @@ export function QuotationLinesTable({
                   S/N: {line.serialNumbers.join(", ")}
                 </Text>
               ) : null}
+              {policyName(line.warrantyPolicyId) ? (
+                <InlineStack>
+                  <Badge tone="info">{`Warranty: ${policyName(line.warrantyPolicyId)}`}</Badge>
+                </InlineStack>
+              ) : null}
             </div>
             <div className="quotation-grouped-line__metric">
               <Text as="span" tone="subdued" variant="bodySm">Qty</Text>
@@ -361,7 +412,7 @@ export function QuotationLinesTable({
             </Button>
           </InlineStack>
           <Text as="p" tone="subdued" variant="bodySm">
-            Expand to edit or remove an individual serialized unit. Removing one unit does not remove the other serial numbers in its product group.
+            Expand to edit or remove an individual serialized unit, or change its warranty (pick “No warranty” to remove it). Removing one unit does not remove the other serial numbers in its product group.
           </Text>
         </BlockStack>
       ) : (
@@ -379,6 +430,7 @@ export function QuotationLinesTable({
               { title: "Price" },
               { title: "Discount" },
               { title: "Tax %" },
+              { title: "Warranty" },
               { title: "Subtotal", alignment: "end" },
               { title: "" },
             ]}

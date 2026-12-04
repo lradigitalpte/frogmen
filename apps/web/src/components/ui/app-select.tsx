@@ -9,7 +9,7 @@ import {
   Text,
 } from "@shopify/polaris";
 import { ChevronDownIcon } from "@shopify/polaris-icons";
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { cn } from "@/lib/utils";
 
 export interface AppSelectOption {
@@ -27,6 +27,7 @@ interface AppSelectProps {
   disabled?: boolean;
   placeholder?: string;
   error?: string;
+  labelHidden?: boolean;
 }
 
 const EMPTY_VALUE = "__none__";
@@ -48,8 +49,10 @@ export function AppSelect({
   disabled,
   placeholder = "Select…",
   error,
+  labelHidden,
 }: AppSelectProps) {
   const [open, setOpen] = useState(false);
+  const triggerId = `app-select-${useId()}`;
 
   const selected = useMemo(
     () => options.find((option) => option.value === value),
@@ -60,7 +63,10 @@ export function AppSelect({
 
   return (
     <BlockStack gap="150">
-      <label className="app-select-label" htmlFor={`${label}-trigger`}>
+      <label
+        className={cn("app-select-label", labelHidden && "sr-only")}
+        htmlFor={triggerId}
+      >
         {label}
       </label>
       {helpText ? (
@@ -80,7 +86,7 @@ export function AppSelect({
               open && "app-select-trigger--open",
             )}
             disabled={disabled}
-            id={`${label}-trigger`}
+            id={triggerId}
             type="button"
             onClick={() => setOpen((current) => !current)}
           >

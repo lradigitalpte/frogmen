@@ -14,6 +14,10 @@ interface WarrantyPolicyPickerProps {
   allowNone?: boolean;
   activeOnly?: boolean;
   helpText?: string;
+  labelHidden?: boolean;
+  disabled?: boolean;
+  /** Pre-loaded policies (e.g. shared by a table) — skips this picker's own fetch. */
+  policies?: WarrantyPolicy[];
 }
 
 export function WarrantyPolicyPicker({
@@ -23,11 +27,16 @@ export function WarrantyPolicyPicker({
   allowNone = true,
   activeOnly = true,
   helpText,
+  labelHidden,
+  disabled,
+  policies: providedPolicies,
 }: WarrantyPolicyPickerProps) {
-  const [policies, setPolicies] = useState<WarrantyPolicy[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loadedPolicies, setPolicies] = useState<WarrantyPolicy[]>([]);
+  const [loading, setLoading] = useState(!providedPolicies);
+  const policies = providedPolicies ?? loadedPolicies;
 
   const loadPolicies = useCallback(async () => {
+    if (providedPolicies) return;
     setLoading(true);
     try {
       const result = await listWarrantyPolicies({
@@ -40,7 +49,7 @@ export function WarrantyPolicyPicker({
     } finally {
       setLoading(false);
     }
-  }, [activeOnly]);
+  }, [activeOnly, providedPolicies]);
 
   useEffect(() => {
     void loadPolicies();
@@ -58,9 +67,10 @@ export function WarrantyPolicyPicker({
 
   return (
     <AppSelect
-      disabled={loading}
+      disabled={disabled || loading}
       helpText={helpText}
       label={label}
+      labelHidden={labelHidden}
       onChange={onChange}
       options={options}
       value={value}
