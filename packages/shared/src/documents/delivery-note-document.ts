@@ -3,6 +3,7 @@ import { formatCountryLabel } from "../locations";
 import { resolveCompanyProfile } from "../schemas/company-settings";
 import { renderLineItemDescriptionHtml } from "./line-item-details";
 import { resolveCompanyStampUrl } from "./company-stamp";
+import { splitSerialComponents } from "./serial-components";
 import type { OrganizationBranding } from "./quotation-document";
 import { formatDocumentDate, formatTrnLabel } from "./quotation-document";
 
@@ -40,6 +41,13 @@ function escapeHtml(value: string): string {
     .replace(/"/g, "&quot;");
 }
 
+/** One code per line: a kit serial ("Motor: X Remote: Y") is split into its parts. */
+function renderSerialCodeHtml(serialNumber: string): string {
+  return `<span class="serial-code">${splitSerialComponents(serialNumber)
+    .map((part) => `<span class="serial-part">${escapeHtml(part)}</span>`)
+    .join("")}</span>`;
+}
+
 function renderSerialEntriesHtml(
   entries?: Array<{ productName: string; serialNumber: string; isKit?: boolean }>,
   fallback?: string | null,
@@ -50,7 +58,7 @@ function renderSerialEntriesHtml(
     isKit = false,
   ) => `<div class="serial-entry${isKit ? " serial-entry--kit" : ""}">
       <span class="serial-name">${escapeHtml(productName)}</span>
-      <span class="serial-code">${escapeHtml(serialNumber)}</span>
+      ${renderSerialCodeHtml(serialNumber)}
     </div>`;
 
   if (entries?.length) {
@@ -67,7 +75,7 @@ function renderSerialEntriesHtml(
       .map((line) => {
         const splitIndex = line.indexOf(" · ");
         if (splitIndex === -1) {
-          return `<div class="serial-entry"><span class="serial-code">${escapeHtml(line.trim())}</span></div>`;
+          return `<div class="serial-entry">${renderSerialCodeHtml(line)}</div>`;
         }
         return renderEntry(
           line.slice(0, splitIndex).trim(),
@@ -330,10 +338,9 @@ export function renderDeliveryNoteDocumentHtml(
     .line-details li { margin: 2px 0; }
     div.line-details { padding-left: 0; }
     .serial-entry {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
-      gap: 12px;
-      align-items: baseline;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
       padding: 4px 0;
       border-bottom: 1px dashed #e5e7eb;
     }
@@ -345,8 +352,9 @@ export function renderDeliveryNoteDocumentHtml(
       font-size: 11.5px;
       font-weight: 700;
       color: #111827;
-      white-space: nowrap;
+      overflow-wrap: anywhere;
     }
+    .serial-part { display: block; }
     .serial-empty { color: #9ca3af; font-size: 12px; }
     .acceptance {
       display: grid;

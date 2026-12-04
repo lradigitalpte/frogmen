@@ -500,14 +500,14 @@ function UsersInner() {
                       </span>
                       <span className="usr-actions">
                         {!isGlobal(member.role) && !locked ? (
-                          <>
+                          <ButtonGroup gap="tight">
                             <Button size="slim" disabled={busy} onClick={() => openPerms(member)}>
                               Permissions
                             </Button>
                             <Button size="slim" disabled={busy} onClick={() => openAccess(member)}>
                               Branches
                             </Button>
-                          </>
+                          </ButtonGroup>
                         ) : null}
                         {!locked ? (
                           <Popover

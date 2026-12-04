@@ -12,7 +12,8 @@ import {
   TextField,
 } from "@shopify/polaris";
 import { X } from "lucide-react";
-import { productDetailsLines } from "@frog1/shared";
+import { productDetailsLines, splitSerialComponents } from "@frog1/shared";
+import { cn } from "@/lib/utils";
 import { useCallback, useEffect, useState } from "react";
 import { LineItemDescription } from "@/components/sales/line-item-description";
 import { SendDocumentEmailModal } from "@/components/documents/send-document-email-modal";
@@ -236,7 +237,9 @@ export function DeliveryNoteReviewModal({
       : parseSerialDraft(serialDraft);
     if (!kitRows && serials.length > Math.ceil(serialLine.quantity)) {
       setSerialError(
-        `This line has quantity ${formatQuantity(serialLine.quantity)}; you entered ${serials.length} serial numbers.`,
+        `This line has quantity ${formatQuantity(serialLine.quantity)}, so it takes ${formatQuantity(
+          serialLine.quantity,
+        )} lines and you entered ${serials.length}. Put all the parts of one unit on the same line, e.g. "Motor: LFP1Z… Remote: P11ZI… Battery: LT02Z…".`,
       );
       return;
     }
@@ -296,6 +299,17 @@ export function DeliveryNoteReviewModal({
     handlePreviewPdf();
   }
 
+  /** A kit serial ("Motor: X Remote: Y Battery: Z") shows one part per line. */
+  function renderSerialCode(serial: string) {
+    return (
+      <span className="delivery-note-serial__code">
+        {splitSerialComponents(serial).map((part, idx) => (
+          <span key={`${part}-${idx}`}>{part}</span>
+        ))}
+      </span>
+    );
+  }
+
   function renderSerialEntries(line: DeliveryNoteLine) {
     if (line.serialEntries?.length) {
       return (
@@ -303,17 +317,10 @@ export function DeliveryNoteReviewModal({
           {line.serialEntries.map((entry, idx) => (
             <div
               key={`${entry.productName}-${entry.serialNumber}-${idx}`}
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "baseline",
-                gap: "8px",
-                padding: "2px 0",
-                borderBottom:
-                  idx < line.serialEntries!.length - 1
-                    ? "1px dashed #e5e7eb"
-                    : "none",
-              }}
+              className={cn(
+                "delivery-note-serial",
+                idx < line.serialEntries!.length - 1 && "delivery-note-serial--divided",
+              )}
             >
               <Text
                 as="span"
@@ -323,16 +330,7 @@ export function DeliveryNoteReviewModal({
               >
                 {entry.productName}
               </Text>
-              <span
-                style={{
-                  fontFamily: "Consolas, monospace",
-                  fontSize: "0.8125rem",
-                  fontWeight: 600,
-                  whiteSpace: "nowrap",
-                }}
-              >
-                {entry.serialNumber}
-              </span>
+              {renderSerialCode(entry.serialNumber)}
             </div>
           ))}
         </BlockStack>
@@ -354,30 +352,17 @@ export function DeliveryNoteReviewModal({
             return (
               <div
                 key={`${l}-${idx}`}
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "baseline",
-                  gap: "8px",
-                  padding: "2px 0",
-                  borderBottom: idx < lines.length - 1 ? "1px dashed #e5e7eb" : "none",
-                }}
+                className={cn(
+                  "delivery-note-serial",
+                  idx < lines.length - 1 && "delivery-note-serial--divided",
+                )}
               >
                 {name ? (
                   <Text as="span" variant="bodySm" tone="subdued">
                     {name}
                   </Text>
                 ) : null}
-                <span
-                  style={{
-                    fontFamily: "Consolas, monospace",
-                    fontSize: "0.8125rem",
-                    fontWeight: 600,
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  {code}
-                </span>
+                {renderSerialCode(code)}
               </div>
             );
           })}
@@ -749,7 +734,7 @@ export function DeliveryNoteReviewModal({
               autoComplete="off"
               label="Serial numbers"
               multiline={6}
-              helpText={`One per line. ${parseSerialDraft(serialDraft).length} of ${formatQuantity(
+              helpText={`One line per unit. If a unit has parts, put them on its line as "Motor: … Remote: … Battery: …" and the delivery note lists each part separately. ${parseSerialDraft(serialDraft).length} of ${formatQuantity(
                 serialLine.quantity,
               )} entered.`}
               value={serialDraft}

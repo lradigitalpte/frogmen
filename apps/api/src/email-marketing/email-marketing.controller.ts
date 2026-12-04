@@ -4,12 +4,17 @@ import {
   Delete,
   Get,
   Header,
+  Headers,
   Param,
   Patch,
   Post,
   Query,
   Res,
+  ServiceUnavailableException,
+  UnauthorizedException,
 } from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
+import { createHash, timingSafeEqual } from "node:crypto";
 import type { Response } from "express";
 import {
   audiencePreviewQuerySchema,
@@ -46,21 +51,47 @@ const TRANSPARENT_1X1_GIF = Buffer.from(
   "base64",
 );
 
-/** Only follow absolute http(s) links, so the tracker can't be used as an open redirect to other schemes. */
-function safeRedirect(url: string | null | undefined) {
+/**
+ * Only redirect within our own app origin, so the click tracker can't be abused
+ * as an open redirect to attacker-controlled sites (phishing off a trusted
+ * domain). No campaign currently generates external click-through links; if that
+ * changes, sign the `url` parameter with an HMAC and verify the signature here
+ * rather than widening this check to arbitrary hosts.
+ */
+function safeRedirect(url: string | null | undefined, allowedOrigin: string) {
+  const fallback = allowedOrigin || "/";
   try {
-    const parsed = new URL(url ?? "");
-    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.toString() : "/";
+    const parsed = new URL(url ?? "", allowedOrigin);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return fallback;
+    return parsed.origin === new URL(allowedOrigin).origin ? parsed.toString() : fallback;
   } catch {
-    return "/";
+    return fallback;
   }
+}
+
+/** Constant-time secret comparison (hash both sides so length never leaks). */
+function sameSecret(given: string, expected: string) {
+  const a = createHash("sha256").update(given).digest();
+  const b = createHash("sha256").update(expected).digest();
+  return timingSafeEqual(a, b);
 }
 
 @Controller("v1/email-marketing")
 export class EmailMarketingController {
   constructor(
     private readonly emailMarketingService: EmailMarketingService,
+    private readonly config: ConfigService,
   ) {}
+
+  /** Our own app origin — the only place the click tracker is allowed to redirect. */
+  private appOrigin(): string {
+    return (
+      this.config.get<string>("APP_URL") ||
+      this.config.get<string>("NEXT_PUBLIC_APP_URL") ||
+      this.config.get<string>("WEB_URL") ||
+      "http://localhost:3000"
+    );
+  }
 
   private orgId(session: UserSession): string {
     const organizationId = session.session.activeOrganizationId;
@@ -271,14 +302,15 @@ export class EmailMarketingController {
     @Query("url") targetUrl: string,
     @Res() res: Response,
   ) {
+    const appOrigin = this.appOrigin();
     try {
       const destination = await this.emailMarketingService.trackClick(
         token,
         targetUrl,
       );
-      res.redirect(safeRedirect(destination));
+      res.redirect(safeRedirect(destination, appOrigin));
     } catch {
-      res.redirect("/");
+      res.redirect(appOrigin);
     }
   }
 
@@ -294,10 +326,28 @@ export class EmailMarketingController {
     );
   }
 
-  // Hit by email clients and Resend, which have no session.
+  // Hit by Resend, which has no session. Authenticated with a shared secret
+  // (RESEND_WEBHOOK_SECRET): set the Resend webhook URL to include
+  // `?secret=<value>`, or have it send an `x-webhook-secret` header. Without
+  // this, anyone could POST forged delivery/bounce/complaint events and corrupt
+  // campaign stats or suppress real sends.
   @AllowAnonymous()
   @Post("webhooks/resend")
-  async resendWebhook(@Body() payload: any) {
+  async resendWebhook(
+    @Body() payload: any,
+    @Query("secret") querySecret?: string,
+    @Headers("x-webhook-secret") headerSecret?: string,
+  ) {
+    const expected = this.config.get<string>("RESEND_WEBHOOK_SECRET")?.trim();
+    if (!expected) {
+      throw new ServiceUnavailableException(
+        "RESEND_WEBHOOK_SECRET is not configured on the API",
+      );
+    }
+    const given = (querySecret ?? headerSecret ?? "").trim();
+    if (!given || !sameSecret(given, expected)) {
+      throw new UnauthorizedException("Invalid webhook secret");
+    }
     return this.emailMarketingService.handleResendWebhook(payload);
   }
 }
