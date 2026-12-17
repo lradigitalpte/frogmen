@@ -207,3 +207,88 @@ export function archiveExpenseCategory(id: string) {
     method: "DELETE",
   });
 }
+
+export type CentralReceiptStatus =
+  | "posted"
+  | "submitted"
+  | "approved"
+  | "rejected"
+  | "reimbursed";
+
+export interface CentralReceiptRecord {
+  id: string;
+  recordType: "expense" | "expense_claim";
+  source: "company_expense" | "staff_reimbursement";
+  expenseId: string | null;
+  expenseClaimId: string | null;
+  number: string;
+  claimNumber: string | null;
+  expenseDate: string;
+  description: string;
+  reference: string | null;
+  amount: number;
+  categoryId: string | null;
+  categoryName: string | null;
+  paymentMethod: string | null;
+  paymentSourceLabel: string | null;
+  bankAccountName: string | null;
+  status: CentralReceiptStatus;
+  personName: string | null;
+  personEmail: string | null;
+  hasReceipt: boolean;
+  receiptPath: string | null;
+  receiptFileName: string | null;
+  receiptKind: "image" | "pdf" | "other" | null;
+  receiptUrl: string | null;
+  downloadUrl: string | null;
+  noReceiptReason: string | null;
+  createdAt: string;
+}
+
+export interface CentralReceiptsResponse {
+  summary: {
+    totalRecords: number;
+    withReceiptCount: number;
+    missingReceiptCount: number;
+    withReceiptAmount: number;
+    missingReceiptAmount: number;
+    companyExpenseReceiptsCount: number;
+    staffClaimReceiptsCount: number;
+  };
+  receipts: CentralReceiptRecord[];
+}
+
+export function listCentralReceipts() {
+  return apiFetch<CentralReceiptsResponse>("/api/v1/expenses/receipts");
+}
+
+export async function exportReceiptsZip(ids: string[]) {
+  const response = await fetch("/api/v1/expenses/receipts/export-zip", {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ids }),
+  });
+
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    const message =
+      typeof body?.message === "string"
+        ? body.message
+        : response.statusText || "Export failed";
+    throw new Error(message);
+  }
+
+  const blob = await response.blob();
+  const disposition = response.headers.get("Content-Disposition") ?? "";
+  const match = disposition.match(/filename="([^"]+)"/i);
+  const fileName = match?.[1] ?? `receipts-${new Date().toISOString().slice(0, 10)}.zip`;
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = fileName;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
+}

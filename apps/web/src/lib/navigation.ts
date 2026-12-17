@@ -131,6 +131,10 @@ export const mainNavItems: NavItem[] = [
         url: "/dashboard/accounting/expenses",
       },
       {
+        label: "Receipts",
+        url: "/dashboard/accounting/receipts",
+      },
+      {
         label: "Expense reimbursements",
         url: "/dashboard/accounting/expense-reimbursements",
       },

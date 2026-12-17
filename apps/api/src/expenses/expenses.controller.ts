@@ -117,6 +117,59 @@ export class ExpensesController {
     return this.expensesService.list(this.orgId(session));
   }
 
+  @Get("receipts")
+  listReceipts(@Session() session: UserSession) {
+    return this.expensesService.listReceipts(this.orgId(session));
+  }
+
+  @Get("receipts/file/:recordType/:id")
+  async serveCentralReceipt(
+    @Session() session: UserSession,
+    @Param("recordType") recordType: string,
+    @Param("id") id: string,
+    @Query("download") download: string | undefined,
+    @Res() res: Response,
+  ) {
+    const organizationId = this.orgId(session);
+    const { stream, contentType, downloadName } =
+      await this.expensesService.getCentralReceiptFile(
+        organizationId,
+        recordType,
+        id,
+      );
+
+    res.setHeader("Content-Type", contentType);
+    res.setHeader("Cache-Control", "private, max-age=3600");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    if (download === "1" || download === "true") {
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="${downloadName.replace(/"/g, "")}"`,
+      );
+    }
+    stream.pipe(res);
+  }
+
+  @Post("receipts/export-zip")
+  async exportReceiptsZip(
+    @Session() session: UserSession,
+    @Body() body: { ids: string[] },
+    @Res() res: Response,
+  ) {
+    const buffer = await this.expensesService.exportReceiptsZip(
+      this.orgId(session),
+      body?.ids ?? [],
+    );
+    const today = new Date().toISOString().slice(0, 10);
+    res.setHeader("Content-Type", "application/zip");
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="receipts-${today}.zip"`,
+    );
+    res.setHeader("Content-Length", String(buffer.length));
+    res.send(buffer);
+  }
+
   @Get(":id")
   getById(@Session() session: UserSession, @Param("id") id: string) {
     return this.expensesService.getById(this.orgId(session), id);

@@ -1,3 +1,5 @@
+import { extname } from "node:path";
+import AdmZip from "adm-zip";
 import {
   BadRequestException,
   Inject,
@@ -5,7 +7,7 @@ import {
   NotFoundException,
 } from "@nestjs/common";
 import { alias } from "drizzle-orm/pg-core";
-import { and, asc, desc, eq, isNotNull, isNull, notInArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNotNull, isNull, ne, notInArray, sql } from "drizzle-orm";
 import {
   accountMoveLines,
   accountMoves,
@@ -715,5 +717,440 @@ export class ExpensesService {
       }
       return expense.receiptPath;
     });
+  }
+
+  private classifyReceiptPath(receiptPath: string | null | undefined): {
+    fileName: string | null;
+    kind: "image" | "pdf" | "other" | null;
+  } {
+    if (!receiptPath) {
+      return { fileName: null, kind: null };
+    }
+    const parts = receiptPath.split("/");
+    const fileName = parts[parts.length - 1] || "receipt";
+    const ext = extname(fileName).toLowerCase();
+    if ([".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"].includes(ext)) {
+      return { fileName, kind: "image" };
+    }
+    if (ext === ".pdf") {
+      return { fileName, kind: "pdf" };
+    }
+    return { fileName, kind: "other" };
+  }
+
+  private buildDownloadFileName(
+    expenseDate: string,
+    number: string,
+    description: string,
+    receiptPath: string,
+  ) {
+    const ext = extname(receiptPath).toLowerCase() || ".bin";
+    const slug = description
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 40);
+    const safeNumber = number.replace(/[^a-zA-Z0-9_-]+/g, "-");
+    const safeDate = expenseDate.slice(0, 10);
+    return `${safeDate}_${safeNumber}${slug ? `_${slug}` : ""}${ext}`;
+  }
+
+  async listReceipts(organizationId: string) {
+    await this.expenseCategoriesService.seedDefaults(organizationId);
+    await this.syncReimbursementLedgerEntries(organizationId);
+
+    const creatorUser = alias(users, "receipt_expense_creator");
+    const linkedClaimSubmitter = alias(users, "receipt_linked_claim_submitter");
+    const claimSubmitter = alias(users, "receipt_claim_submitter");
+
+    const expenseRows = await this.db
+      .select({
+        expense: expenses,
+        categoryName: expenseCategories.name,
+        bankAccountName: bankAccounts.name,
+        paymentSourceName: expensePaymentSources.name,
+        paymentSourceLastFour: expensePaymentSources.lastFour,
+        creatorName: creatorUser.name,
+        creatorEmail: creatorUser.email,
+        claimId: expenseClaims.id,
+        claimNumber: expenseClaims.number,
+        claimReceiptPath: expenseClaims.receiptPath,
+        claimNoReceiptReason: expenseClaims.noReceiptReason,
+        claimSubmitterName: linkedClaimSubmitter.name,
+        claimSubmitterEmail: linkedClaimSubmitter.email,
+      })
+      .from(expenses)
+      .leftJoin(
+        expenseCategories,
+        eq(expenseCategories.id, expenses.categoryId),
+      )
+      .leftJoin(bankAccounts, eq(bankAccounts.id, expenses.bankAccountId))
+      .leftJoin(
+        expensePaymentSources,
+        eq(expensePaymentSources.id, expenses.paymentSourceId),
+      )
+      .leftJoin(creatorUser, eq(creatorUser.id, expenses.createdBy))
+      .leftJoin(
+        expenseClaims,
+        and(
+          eq(expenseClaims.accountMoveId, expenses.accountMoveId),
+          eq(expenseClaims.organizationId, organizationId),
+          eq(expenseClaims.status, "reimbursed"),
+          isNull(expenseClaims.deletedAt),
+        ),
+      )
+      .leftJoin(
+        linkedClaimSubmitter,
+        eq(linkedClaimSubmitter.id, expenseClaims.submittedByUserId),
+      )
+      .where(
+        and(
+          eq(expenses.organizationId, organizationId),
+          isNull(expenses.deletedAt),
+        ),
+      )
+      .orderBy(desc(expenses.expenseDate), desc(expenses.createdAt))
+      .limit(2000);
+
+    const linkedClaimIds = new Set<string>();
+    const items: Array<{
+      id: string;
+      recordType: "expense" | "expense_claim";
+      source: "company_expense" | "staff_reimbursement";
+      expenseId: string | null;
+      expenseClaimId: string | null;
+      number: string;
+      claimNumber: string | null;
+      expenseDate: string;
+      description: string;
+      reference: string | null;
+      amount: number;
+      categoryId: string | null;
+      categoryName: string | null;
+      paymentMethod: string | null;
+      paymentSourceLabel: string | null;
+      bankAccountName: string | null;
+      status: "posted" | "submitted" | "approved" | "rejected" | "reimbursed";
+      personName: string | null;
+      personEmail: string | null;
+      hasReceipt: boolean;
+      receiptPath: string | null;
+      receiptFileName: string | null;
+      receiptKind: "image" | "pdf" | "other" | null;
+      receiptUrl: string | null;
+      downloadUrl: string | null;
+      noReceiptReason: string | null;
+      createdAt: string;
+    }> = [];
+
+    for (const row of expenseRows) {
+      if (row.claimId) {
+        linkedClaimIds.add(row.claimId);
+      }
+      const receiptPath = row.expense.receiptPath ?? row.claimReceiptPath ?? null;
+      const noReceiptReason =
+        row.expense.noReceiptReason ?? row.claimNoReceiptReason ?? null;
+      const { fileName, kind } = this.classifyReceiptPath(receiptPath);
+      const isReimbursement = Boolean(row.claimId);
+      const paymentSourceLabel = row.paymentSourceName
+        ? row.paymentSourceLastFour
+          ? `${row.paymentSourceName} •••• ${row.paymentSourceLastFour}`
+          : row.paymentSourceName
+        : null;
+
+      items.push({
+        id: `exp:${row.expense.id}`,
+        recordType: "expense",
+        source: isReimbursement ? "staff_reimbursement" : "company_expense",
+        expenseId: row.expense.id,
+        expenseClaimId: row.claimId ?? null,
+        number: row.expense.number,
+        claimNumber: row.claimNumber ?? null,
+        expenseDate: row.expense.expenseDate,
+        description: row.expense.description,
+        reference: row.expense.reference,
+        amount: roundMoney(Number(row.expense.amount)),
+        categoryId: row.expense.categoryId,
+        categoryName: row.categoryName,
+        paymentMethod: row.expense.paymentMethod,
+        paymentSourceLabel,
+        bankAccountName: row.bankAccountName,
+        status: isReimbursement ? "reimbursed" : "posted",
+        personName: isReimbursement
+          ? row.claimSubmitterName ?? row.creatorName ?? null
+          : row.creatorName ?? null,
+        personEmail: isReimbursement
+          ? row.claimSubmitterEmail ?? row.creatorEmail ?? null
+          : row.creatorEmail ?? null,
+        hasReceipt: Boolean(receiptPath),
+        receiptPath,
+        receiptFileName: fileName,
+        receiptKind: kind,
+        receiptUrl: receiptPath
+          ? `/api/v1/expenses/receipts/file/expense/${row.expense.id}`
+          : null,
+        downloadUrl: receiptPath
+          ? `/api/v1/expenses/receipts/file/expense/${row.expense.id}?download=1`
+          : null,
+        noReceiptReason,
+        createdAt: row.expense.createdAt.toISOString(),
+      });
+    }
+
+    const claimRows = await this.db
+      .select({
+        claim: expenseClaims,
+        categoryName: expenseCategories.name,
+        bankAccountName: bankAccounts.name,
+        submitterName: claimSubmitter.name,
+        submitterEmail: claimSubmitter.email,
+      })
+      .from(expenseClaims)
+      .leftJoin(
+        expenseCategories,
+        eq(expenseCategories.id, expenseClaims.categoryId),
+      )
+      .leftJoin(bankAccounts, eq(bankAccounts.id, expenseClaims.bankAccountId))
+      .leftJoin(
+        claimSubmitter,
+        eq(claimSubmitter.id, expenseClaims.submittedByUserId),
+      )
+      .where(
+        and(
+          eq(expenseClaims.organizationId, organizationId),
+          isNull(expenseClaims.deletedAt),
+          ne(expenseClaims.status, "draft"),
+        ),
+      )
+      .orderBy(desc(expenseClaims.expenseDate), desc(expenseClaims.createdAt))
+      .limit(2000);
+
+    for (const row of claimRows) {
+      if (linkedClaimIds.has(row.claim.id)) {
+        continue;
+      }
+      const receiptPath = row.claim.receiptPath ?? null;
+      const { fileName, kind } = this.classifyReceiptPath(receiptPath);
+      const status = (
+        ["submitted", "approved", "rejected", "reimbursed"].includes(
+          row.claim.status,
+        )
+          ? row.claim.status
+          : "submitted"
+      ) as "submitted" | "approved" | "rejected" | "reimbursed";
+
+      items.push({
+        id: `claim:${row.claim.id}`,
+        recordType: "expense_claim",
+        source: "staff_reimbursement",
+        expenseId: null,
+        expenseClaimId: row.claim.id,
+        number: row.claim.number,
+        claimNumber: row.claim.number,
+        expenseDate: row.claim.expenseDate,
+        description: row.claim.description,
+        reference: row.claim.reference,
+        amount: roundMoney(Number(row.claim.amount)),
+        categoryId: row.claim.categoryId,
+        categoryName: row.categoryName,
+        paymentMethod: row.claim.paymentMethod,
+        paymentSourceLabel: null,
+        bankAccountName: row.bankAccountName,
+        status,
+        personName: row.submitterName ?? null,
+        personEmail: row.submitterEmail ?? null,
+        hasReceipt: Boolean(receiptPath),
+        receiptPath,
+        receiptFileName: fileName,
+        receiptKind: kind,
+        receiptUrl: receiptPath
+          ? `/api/v1/expenses/receipts/file/expense_claim/${row.claim.id}`
+          : null,
+        downloadUrl: receiptPath
+          ? `/api/v1/expenses/receipts/file/expense_claim/${row.claim.id}?download=1`
+          : null,
+        noReceiptReason: row.claim.noReceiptReason,
+        createdAt: row.claim.createdAt.toISOString(),
+      });
+    }
+
+    items.sort((a, b) => {
+      if (a.expenseDate !== b.expenseDate) {
+        return b.expenseDate.localeCompare(a.expenseDate);
+      }
+      return b.createdAt.localeCompare(a.createdAt);
+    });
+
+    let withReceiptCount = 0;
+    let missingReceiptCount = 0;
+    let withReceiptAmount = 0;
+    let missingReceiptAmount = 0;
+    let companyExpenseReceiptsCount = 0;
+    let staffClaimReceiptsCount = 0;
+
+    for (const item of items) {
+      if (item.hasReceipt) {
+        withReceiptCount += 1;
+        withReceiptAmount += item.amount;
+        if (item.source === "company_expense") {
+          companyExpenseReceiptsCount += 1;
+        } else {
+          staffClaimReceiptsCount += 1;
+        }
+      } else {
+        missingReceiptCount += 1;
+        missingReceiptAmount += item.amount;
+      }
+    }
+
+    return {
+      summary: {
+        totalRecords: items.length,
+        withReceiptCount,
+        missingReceiptCount,
+        withReceiptAmount: roundMoney(withReceiptAmount),
+        missingReceiptAmount: roundMoney(missingReceiptAmount),
+        companyExpenseReceiptsCount,
+        staffClaimReceiptsCount,
+      },
+      receipts: items,
+    };
+  }
+
+  async getCentralReceiptFile(
+    organizationId: string,
+    recordType: string,
+    id: string,
+  ) {
+    if (recordType === "expense") {
+      const [row] = await this.db
+        .select({
+          expense: expenses,
+          claimReceiptPath: expenseClaims.receiptPath,
+        })
+        .from(expenses)
+        .leftJoin(
+          expenseClaims,
+          and(
+            eq(expenseClaims.accountMoveId, expenses.accountMoveId),
+            eq(expenseClaims.organizationId, organizationId),
+            isNull(expenseClaims.deletedAt),
+          ),
+        )
+        .where(
+          and(
+            eq(expenses.id, id),
+            eq(expenses.organizationId, organizationId),
+            isNull(expenses.deletedAt),
+          ),
+        )
+        .limit(1);
+
+      const receiptPath = row?.expense.receiptPath ?? row?.claimReceiptPath ?? null;
+      if (!row || !receiptPath) {
+        throw new NotFoundException("Receipt not found");
+      }
+
+      const file = await this.uploadsService.getExpenseReceiptStream(
+        organizationId,
+        receiptPath,
+      );
+      return {
+        ...file,
+        downloadName: this.buildDownloadFileName(
+          row.expense.expenseDate,
+          row.expense.number,
+          row.expense.description,
+          receiptPath,
+        ),
+      };
+    }
+
+    if (recordType === "expense_claim") {
+      const [claim] = await this.db
+        .select()
+        .from(expenseClaims)
+        .where(
+          and(
+            eq(expenseClaims.id, id),
+            eq(expenseClaims.organizationId, organizationId),
+            isNull(expenseClaims.deletedAt),
+          ),
+        )
+        .limit(1);
+
+      if (!claim || !claim.receiptPath) {
+        throw new NotFoundException("Receipt not found");
+      }
+
+      const file = await this.uploadsService.getExpenseReceiptStream(
+        organizationId,
+        claim.receiptPath,
+      );
+      return {
+        ...file,
+        downloadName: this.buildDownloadFileName(
+          claim.expenseDate,
+          claim.number,
+          claim.description,
+          claim.receiptPath,
+        ),
+      };
+    }
+
+    throw new BadRequestException("Invalid receipt record type");
+  }
+
+  async exportReceiptsZip(organizationId: string, ids: string[]) {
+    if (!Array.isArray(ids) || ids.length === 0) {
+      throw new BadRequestException("Select at least one receipt to export");
+    }
+    if (ids.length > 200) {
+      throw new BadRequestException("You can export up to 200 receipts at once");
+    }
+
+    const idSet = new Set(ids);
+    const { receipts } = await this.listReceipts(organizationId);
+    const targets = receipts.filter(
+      (item) => idSet.has(item.id) && item.hasReceipt && item.receiptPath,
+    );
+
+    if (targets.length === 0) {
+      throw new NotFoundException("No uploaded receipts found for selection");
+    }
+
+    const zip = new AdmZip();
+    const usedNames = new Map<string, number>();
+
+    for (const item of targets) {
+      if (!item.receiptPath) continue;
+      try {
+        const { buffer } = await this.uploadsService.getExpenseReceiptStream(
+          organizationId,
+          item.receiptPath,
+        );
+        const baseName = this.buildDownloadFileName(
+          item.expenseDate,
+          item.number,
+          item.description,
+          item.receiptPath,
+        );
+        const seen = usedNames.get(baseName) ?? 0;
+        usedNames.set(baseName, seen + 1);
+        const entryName =
+          seen === 0
+            ? baseName
+            : baseName.replace(/(\.[^.]+)$/, `_${seen + 1}$1`);
+        zip.addFile(entryName, buffer);
+      } catch {
+        // Skip files missing from storage without failing the entire export.
+      }
+    }
+
+    if (zip.getEntries().length === 0) {
+      throw new NotFoundException("No readable receipt files found in storage");
+    }
+
+    return zip.toBuffer();
   }
 }

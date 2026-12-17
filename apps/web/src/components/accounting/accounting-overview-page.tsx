@@ -64,6 +64,7 @@ const JOURNAL_META: Record<string, { icon: IconSource; hint: string }> = {
 
 const QUICK_LINKS: Array<{ href: string; label: string; hint: string; icon: IconSource }> = [
   { href: "/dashboard/accounting/expenses", label: "Record expense", hint: "Bills, fuel, supplies", icon: PlusIcon },
+  { href: "/dashboard/accounting/receipts", label: "Receipts", hint: "All uploaded receipts", icon: ReceiptIcon },
   { href: "/dashboard/accounting/profit-loss", label: "Profit & Loss", hint: "Income vs costs", icon: ChartVerticalIcon },
   { href: "/dashboard/accounting/balance-sheet", label: "Balance Sheet", hint: "What you own and owe", icon: FinanceIcon },
   { href: "/dashboard/accounting/expense-reimbursements", label: "Reimbursements", hint: "Pay back your team", icon: PersonIcon },
